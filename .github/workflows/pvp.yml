@@ -1,0 +1,70 @@
+name: PvP vs Stockfish
+
+on:
+  workflow_run:
+    workflows: ["Train Model"]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      movetime_ms:
+        description: 'Movetime per move (ms)'
+        required: false
+        default: '250'
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  pvp:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Download latest trained data.json from Train Model
+        if: github.event_name == 'workflow_run'
+        uses: actions/download-artifact@v4
+        with:
+          name: trained-model-data
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          run-id: ${{ github.event.workflow_run.id }}
+
+      - name: Prepare Stockfish ARM64 binary
+        run: |
+          set -euo pipefail
+          if [ ! -f engine/stockfish ]; then
+            echo "Stockfish not found in engine/, downloading official Android ARM64 build..."
+            curl -L -o /tmp/stockfish-android-arm64-universal.tar.gz \
+              "https://github.com/official-stockfish/Stockfish/releases/latest/download/stockfish-android-arm64-universal.tar.gz"
+            tar -xzf /tmp/stockfish-android-arm64-universal.tar.gz -C /tmp
+            cp /tmp/stockfish/stockfish-android-arm64-universal engine/stockfish
+          elif [ -f engine/stockfish.zip ] && [ ! -x engine/stockfish ]; then
+            cat engine/stockfish.z01 engine/stockfish.z02 engine/stockfish.z03 engine/stockfish.zip > engine/sf_full.zip || true
+            unzip -o engine/sf_full.zip -d engine/ || unzip -o engine/stockfish.zip -d engine/
+          fi
+          chmod +x engine/stockfish
+          ls -lh engine/stockfish
+
+      - name: Compile Java Runner Project
+        run: |
+          mkdir -p out
+          javac -d out src/pro/chessai/*.java
+
+      - name: Run PvP simulation against Stockfish
+        run: |
+          java -cp out pro.chessai.PvpRunner ./engine/stockfish data.json pvp_match_logs.txt "${{ github.event.inputs.movetime_ms || '250' }}"
+
+      - name: Upload data.json and match logs as artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: pvp-results-and-model
+          path: |
+            data.json
+            pvp_match_logs.txt
