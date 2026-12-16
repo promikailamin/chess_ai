@@ -9,17 +9,27 @@ import java.util.ArrayList;
 import java.util.List;
 
 /**
- * Trainer - Trains {@code data.json} using Stockfish UCI evaluations and best-move knowledge.
- * Generates diverse game positions, queries Stockfish for target centipawn scores,
- * optimizes evaluation weights in {@link Model} to minimize Texel-style MSE,
- * and saves the refined {@code data.json}.
+ * Trainer - Regularized, bounded Texel-style trainer for {@code data.json} using Stockfish UCI.
+ * Uses opening, middlegame, and endgame positions up to 50 plies with strict chess bounds
+ * and L2 regularization toward PeSTO priors to prevent overfitting.
  */
 public class Trainer {
+
+    private static final int[] PRIOR_MG = {0, 82, 337, 365, 477, 1025, 20000};
+    private static final int[] PRIOR_EG = {0, 94, 281, 297, 512, 936, 20000};
+    private static final int[] MIN_MG = {0, 65, 290, 310, 450, 900, 20000};
+    private static final int[] MAX_MG = {0, 125, 380, 400, 560, 1100, 20000};
+    private static final int[] MIN_EG = {0, 75, 250, 270, 480, 880, 20000};
+    private static final int[] MAX_EG = {0, 135, 340, 360, 580, 1050, 20000};
+
+    private static final int[] MIN_SCALAR = {15, 25, 4, 8, 15, 6, 6, 6};
+    private static final int[] MAX_SCALAR = {55, 80, 20, 30, 50, 28, 28, 25};
+    private static final int[] PRIOR_SCALAR = {30, 48, 8, 14, 28, 14, 14, 12};
 
     private static class Sample {
         final int[] board;
         final int turn;
-        final double target_wdl; // Stockfish sigmoid(cp)
+        final double target_wdl;
 
         Sample(int[] board, int turn, double target_wdl) {
             this.board = board;
@@ -31,7 +41,7 @@ public class Trainer {
     public static void main(String[] args) throws Exception {
         String sf_path = args.length > 0 ? args[0] : "./engine/stockfish";
         String data_path = args.length > 1 ? args[1] : "data.json";
-        int games_to_play = args.length > 2 ? Integer.parseInt(args[2]) : 12;
+        int games_to_play = args.length > 2 ? Integer.parseInt(args[2]) : 16;
         int sf_movetime_ms = args.length > 3 ? Integer.parseInt(args[3]) : 80;
 
         File data_file = new File(data_path);
@@ -44,7 +54,7 @@ public class Trainer {
         }
         sf_bin.setExecutable(true);
 
-        System.out.println("[Trainer] Starting training against Stockfish: " + sf_bin.getAbsolutePath());
+        System.out.println("[Trainer] Starting regularized training against Stockfish: " + sf_bin.getAbsolutePath());
         System.out.println("[Trainer] Loaded data.json (version=" + model.version + ", trained_positions=" + model.trained_positions + ")");
 
         List<Sample> samples = collect_stockfish_samples(sf_bin, model, games_to_play, sf_movetime_ms);
@@ -57,7 +67,7 @@ public class Trainer {
             model.version += 1;
             model.trained_games += games_to_play;
             model.trained_positions += samples.size();
-            System.out.printf("[Trainer] Texel MSE loss: %.6f -> %.6f%n", before_loss, after_loss);
+            System.out.printf("[Trainer] Regularized Texel MSE loss: %.6f -> %.6f%n", before_loss, after_loss);
         }
 
         model.save_to_file(data_file);
@@ -68,13 +78,17 @@ public class Trainer {
         List<Sample> samples = new ArrayList<>();
         ChessAi ai = new ChessAi(model);
 
-        String[] openings = {
+        String[] seed_fens = {
             "rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR",
             "rnbqkbnr/pppppppp/8/8/3P4/8/PPP1PPPP/RNBQKBNR",
             "rnbqkbnr/pp1ppppp/8/2p5/4P3/8/PPPP1PPP/RNBQKBNR",
             "r1bqkbnr/pppp1ppp/2n5/4p3/2B1P3/5N2/PPPP1PPP/RNBQK2R",
             "rnbqkb1r/ppp2ppp/4pn2/3p4/2PP4/2N5/PP2PPPP/R1BQKBNR",
-            "r2q1rk1/ppp2ppp/2np1n2/2b1p1B1/2B1P1b1/2NP1N2/PPP2PPP/R2Q1RK1"
+            "r2q1rk1/ppp2ppp/2np1n2/2b1p1B1/2B1P1b1/2NP1N2/PPP2PPP/R2Q1RK1",
+            "4rrk1/pp3ppp/2n1b3/2bp4/4P3/2N2N2/PPPB1PPP/R2QR1K1",
+            "6k1/5ppp/4p3/3p4/3P4/4P3/5PPP/4R1K1",
+            "8/5pk1/6p1/3p3p/3P4/6P1/5PKP/8",
+            "4k3/pp3p2/2n1p3/3pP3/3P4/2N5/PP3PPP/4K3"
         };
 
         Process proc = new ProcessBuilder(sf_bin.getAbsolutePath()).redirectErrorStream(true).start();
@@ -86,9 +100,9 @@ public class Trainer {
         wait_for(reader, "readyok");
 
         for (int g = 0; g < games; g++) {
-            String fen = openings[g % openings.length];
+            String fen = seed_fens[g % seed_fens.length];
             int turn = (g % 2);
-            for (int ply = 0; ply < 24; ply++) {
+            for (int ply = 0; ply < 50; ply++) {
                 String full_fen = fen + (turn == 0 ? " w - - 0 1" : " b - - 0 1");
                 writer.write("position fen " + full_fen + "\n");
                 writer.write("go movetime " + movetime_ms + "\n");
@@ -100,9 +114,7 @@ public class Trainer {
                 while ((line = reader.readLine()) != null) {
                     if (line.contains("score cp ")) {
                         String[] tok = line.split("score cp ");
-                        if (tok.length > 1) {
-                            cp = Integer.parseInt(tok[1].trim().split("\\s+")[0]);
-                        }
+                        if (tok.length > 1) cp = Integer.parseInt(tok[1].trim().split("\\s+")[0]);
                     } else if (line.contains("score mate ")) {
                         String[] tok = line.split("score mate ");
                         if (tok.length > 1) {
@@ -117,10 +129,8 @@ public class Trainer {
                 }
 
                 if (sf_move.isEmpty() || sf_move.equals("(none)")) break;
-                int[] board = fen_to_board(fen);
-                samples.add(new Sample(board, turn, sigmoid(cp)));
+                samples.add(new Sample(fen_to_board(fen), turn, sigmoid(cp)));
 
-                // Mix ChessAi moves and Stockfish moves to explore realistic mistakes and traps
                 String chosen = (ply % 2 == 0) ? ai.move(fen, turn, Math.max(40, movetime_ms)) : sf_move;
                 if (chosen.isEmpty()) break;
                 fen = apply_uci(fen, chosen);
@@ -136,27 +146,32 @@ public class Trainer {
 
     private static void tune_parameters(Model model, List<Sample> samples) {
         double best_loss = compute_loss(model, samples);
-        int[] steps = {12, 6, 3, 1};
+        int[] steps = {8, 4, 2, 1};
 
         for (int step : steps) {
             boolean improved = true;
             while (improved) {
                 improved = false;
-                // Tune piece values (P, N, B, R, Q)
                 for (int p = 1; p <= 5; p++) {
                     for (int dir : new int[]{step, -step}) {
-                        model.mg_value[p] += dir;
-                        double l = compute_loss(model, samples);
-                        if (l < best_loss) { best_loss = l; improved = true; }
-                        else model.mg_value[p] -= dir;
+                        int cand_mg = model.mg_value[p] + dir;
+                        if (cand_mg >= MIN_MG[p] && cand_mg <= MAX_MG[p]) {
+                            model.mg_value[p] = cand_mg;
+                            double l = compute_loss(model, samples);
+                            if (l < best_loss) { best_loss = l; improved = true; }
+                            else model.mg_value[p] -= dir;
+                        }
 
-                        model.eg_value[p] += dir;
-                        l = compute_loss(model, samples);
-                        if (l < best_loss) { best_loss = l; improved = true; }
-                        else model.eg_value[p] -= dir;
+                        int cand_eg = model.eg_value[p] + dir;
+                        if (cand_eg >= MIN_EG[p] && cand_eg <= MAX_EG[p]) {
+                            model.eg_value[p] = cand_eg;
+                            double l = compute_loss(model, samples);
+                            if (l < best_loss) { best_loss = l; improved = true; }
+                            else model.eg_value[p] -= dir;
+                        }
                     }
                 }
-                // Tune safety & positional bonuses
+
                 int[] scalar_vals = {
                     model.bishop_pair_mg, model.bishop_pair_eg, model.defended_bonus,
                     model.undefended_penalty, model.pawn_attack_penalty,
@@ -164,12 +179,13 @@ public class Trainer {
                 };
                 for (int idx = 0; idx < scalar_vals.length; idx++) {
                     for (int dir : new int[]{step, -step}) {
-                        if (scalar_vals[idx] + dir < 0) continue;
-                        set_scalar(model, idx, scalar_vals[idx] + dir);
+                        int cand = scalar_vals[idx] + dir;
+                        if (cand < MIN_SCALAR[idx] || cand > MAX_SCALAR[idx]) continue;
+                        set_scalar(model, idx, cand);
                         double l = compute_loss(model, samples);
                         if (l < best_loss) {
                             best_loss = l;
-                            scalar_vals[idx] += dir;
+                            scalar_vals[idx] = cand;
                             improved = true;
                         } else {
                             set_scalar(model, idx, scalar_vals[idx]);
@@ -201,7 +217,25 @@ public class Trainer {
             double diff = pred - s.target_wdl;
             sum += diff * diff;
         }
-        return sum / Math.max(1, samples.size());
+        double mse = sum / Math.max(1, samples.size());
+
+        // L2 regularization toward PeSTO priors to prevent overfitting on small batches
+        double reg = 0.0;
+        for (int p = 1; p <= 5; p++) {
+            double dmg = model.mg_value[p] - PRIOR_MG[p];
+            double deg = model.eg_value[p] - PRIOR_EG[p];
+            reg += dmg * dmg + deg * deg;
+        }
+        int[] scalars = {
+            model.bishop_pair_mg, model.bishop_pair_eg, model.defended_bonus,
+            model.undefended_penalty, model.pawn_attack_penalty,
+            model.king_shield_bonus, model.doubled_pawn_penalty, model.isolated_pawn_penalty
+        };
+        for (int i = 0; i < scalars.length; i++) {
+            double d = scalars[i] - PRIOR_SCALAR[i];
+            reg += d * d;
+        }
+        return mse + 2e-7 * reg;
     }
 
     private static double sigmoid(double cp) {
