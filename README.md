@@ -11,15 +11,14 @@ arrows, move dots, coordinates, surrounding UI, rescaling and JPEG noise.
 
 ## Train on GitHub
 
-A push to `main` that changes the code starts **Actions → train**. **Run workflow** lets you change steps.
+A push to `main` that changes the code or assets starts **Actions → train**. **Run workflow** lets you change steps.
 Download the `chess-vision-models` artifact and unzip it into the project root.
 
-The board and piece images are not stored here. The workflow downloads them from
-`GiorgioMegrelli/chess.com-boards-and-pieces` at a pinned commit. To train locally, copy its
-`boards/` and `pieces/` folders into `assets/`.
+The board and piece images in `assets/` are chess.com artwork, copied from
+`GiorgioMegrelli/chess.com-boards-and-pieces`.
 
 Standard runners are CPU-only; each training stage has a time cap so the job stays under
-GitHub's 6-hour limit. Private repositories use your Actions minutes.
+GitHub's 6-hour limit.
 
 ## Use
 

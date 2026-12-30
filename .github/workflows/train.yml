@@ -3,7 +3,7 @@ name: train
 on:
   push:
     branches: [main]
-    paths: ["chessvision/**", "requirements.txt", ".github/workflows/train.yml"]
+    paths: ["chessvision/**", "assets/**", "requirements.txt", ".github/workflows/train.yml"]
   workflow_dispatch:
     inputs:
       squares_steps: { description: "Square classifier steps", default: "12000" }
@@ -30,14 +30,6 @@ jobs:
       HOLDOUT: ${{ inputs.holdout }}
     steps:
       - uses: actions/checkout@v6
-      - name: Fetch board and piece images
-        uses: actions/checkout@v6
-        with:
-          repository: GiorgioMegrelli/chess.com-boards-and-pieces
-          ref: 51131f1e8eb89d62f7d23ecc023f39a36e39dd24
-          path: _assets
-          persist-credentials: false
-      - run: mkdir -p assets && mv _assets/boards _assets/pieces assets/
       - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
