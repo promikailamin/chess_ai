@@ -1,0 +1,77 @@
+name: train
+
+on:
+  push:
+    branches: [main]
+    paths: ["chessvision/**", "requirements.txt", ".github/workflows/train.yml"]
+  workflow_dispatch:
+    inputs:
+      squares_steps: { description: "Square classifier steps", default: "12000" }
+      locator_steps: { description: "Board locator steps", default: "6000" }
+      orient_steps: { description: "Orientation steps", default: "1500" }
+      holdout: { description: "Themes to exclude from training (comma-separated)", default: "" }
+      runner: { description: "Runner label (use your GPU runner here)", default: "ubuntu-latest" }
+
+permissions:
+  contents: read
+
+concurrency:
+  group: train-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  train:
+    runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
+    timeout-minutes: 355
+    env:
+      SQUARES: ${{ inputs.squares_steps || '12000' }}
+      LOCATOR: ${{ inputs.locator_steps || '6000' }}
+      ORIENT: ${{ inputs.orient_steps || '1500' }}
+      HOLDOUT: ${{ inputs.holdout }}
+    steps:
+      - uses: actions/checkout@v6
+      - name: Fetch board and piece images
+        uses: actions/checkout@v6
+        with:
+          repository: GiorgioMegrelli/chess.com-boards-and-pieces
+          ref: 51131f1e8eb89d62f7d23ecc023f39a36e39dd24
+          path: _assets
+          persist-credentials: false
+      - run: mkdir -p assets && mv _assets/boards _assets/pieces assets/
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install
+        run: |
+          sudo apt-get update && sudo apt-get install -y fonts-dejavu-core
+          if command -v nvidia-smi >/dev/null; then
+            pip install -r requirements.txt
+          else
+            pip install -r requirements.txt --extra-index-url https://download.pytorch.org/whl/cpu
+          fi
+      - name: Smoke test (fail fast)
+        run: |
+          for t in locator squares orient; do
+            python -m chessvision.train --task $t --steps 3 --out /tmp/smoke
+          done
+          python -m chessvision.export --runs /tmp/smoke --out /tmp/smoke-models
+          python -m chessvision.evaluate --models /tmp/smoke-models --n 3 --min-square-acc 0 --min-board-exact 0
+      - name: Train square classifier
+        run: python -m chessvision.train --task squares --steps "$SQUARES" --max-minutes 150 --holdout "$HOLDOUT"
+      - name: Train board locator
+        run: python -m chessvision.train --task locator --steps "$LOCATOR" --max-minutes 120 --holdout "$HOLDOUT"
+      - name: Train orientation reader
+        run: python -m chessvision.train --task orient --steps "$ORIENT" --max-minutes 15 --holdout "$HOLDOUT"
+      - name: Export ONNX + INT8
+        run: python -m chessvision.export --holdout "$HOLDOUT"
+      - name: Evaluate
+        run: python -m chessvision.evaluate --holdout "$HOLDOUT"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: chess-vision-models
+          path: |
+            models/
+            runs/
+          if-no-files-found: ignore

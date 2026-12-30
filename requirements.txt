@@ -1,0 +1,6 @@
+# Training / export (install torch from the CPU or CUDA index as needed)
+torch==2.8.0
+onnx==1.18.0
+onnxruntime==1.22.1
+numpy==2.2.6
+pillow==11.3.0
