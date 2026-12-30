@@ -1,0 +1,38 @@
+name: benchmark-30
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  bench:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_TAG: model-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install inference deps
+        run: |
+          sudo apt-get update && sudo apt-get install -y fonts-dejavu-core
+          pip install -r requirements-infer.txt
+      - name: Download ONNX models from release
+        run: |
+          mkdir -p models
+          gh release download "$RELEASE_TAG" --pattern "*.onnx" --dir models --clobber
+          ls -lh models/
+      - name: Run 30-PNG benchmark (15 3D + 15 2D)
+        run: python bench_30.py --models models --out bench_out --seed 2026
+      - name: Upload benchmark JSON to release
+        run: gh release upload "$RELEASE_TAG" bench_out/benchmark_30.json --clobber
+      - uses: actions/upload-artifact@v7
+        with:
+          name: benchmark-30-pngs
+          path: bench_out/
