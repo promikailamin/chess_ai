@@ -1,0 +1,33 @@
+name: import-assets
+
+on:
+  push:
+    branches: [main]
+    paths: [".github/workflows/import-assets.yml"]
+
+permissions:
+  contents: write
+
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/checkout@v6
+        with:
+          repository: GiorgioMegrelli/chess.com-boards-and-pieces
+          ref: 51131f1e8eb89d62f7d23ecc023f39a36e39dd24
+          path: _assets
+          persist-credentials: false
+      - name: Commit images
+        run: |
+          mkdir -p assets
+          mv _assets/boards _assets/pieces assets/
+          rm -rf _assets
+          sed -i '/^assets\/$/d' .gitignore
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add .gitignore assets
+          git commit -m "Add board and piece images [skip ci]"
+          git pull --rebase
+          git push
