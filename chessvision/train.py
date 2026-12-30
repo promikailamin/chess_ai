@@ -45,6 +45,7 @@ def main():
     ap.add_argument("--lr", type=float, default=3e-3)
     ap.add_argument("--holdout", default="", help="comma-separated themes never trained on")
     ap.add_argument("--out", default="runs")
+    ap.add_argument("--resume", action="store_true", help="resume weights from {out}/{task}.pt if present")
     a = ap.parse_args()
 
     torch.manual_seed(0)
@@ -54,8 +55,12 @@ def main():
     loader = DataLoader(Stream(a.task, holdout, 1000), batch_size=BOARDS_PER_BATCH[a.task],
                         collate_fn=collate, num_workers=max(1, cpus - 1), persistent_workers=True)
     net = NETS[a.task][0]().to(dev)
-    opt = torch.optim.AdamW(net.parameters(), lr=a.lr, weight_decay=.02)
     Path(a.out).mkdir(exist_ok=True)
+    ckpt = Path(a.out) / f"{a.task}.pt"
+    if a.resume and ckpt.is_file():
+        net.load_state_dict(torch.load(ckpt, map_location=dev, weights_only=True))
+        print(f"Resumed {a.task} weights from {ckpt}", flush=True)
+    opt = torch.optim.AdamW(net.parameters(), lr=a.lr, weight_decay=.02)
 
     start, running = time.time(), []
     for step, (x, y) in enumerate(loader, 1):
@@ -73,7 +78,7 @@ def main():
             print(f"{a.task} step {step}/{a.steps} loss {np.mean(running):.4f} "
                   f"{(time.time() - start) / 60:.1f} min", flush=True)
             running = []
-            torch.save(net.state_dict(), f"{a.out}/{a.task}.pt")
+            torch.save(net.state_dict(), ckpt)
         if prog >= 1:
             break
 

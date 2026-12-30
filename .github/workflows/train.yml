@@ -13,7 +13,7 @@ on:
       runner: { description: "Runner label (use your GPU runner here)", default: "ubuntu-latest" }
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: train-${{ github.ref }}
@@ -24,6 +24,8 @@ jobs:
     runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
     timeout-minutes: 355
     env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE_TAG: model-latest
       SQUARES: ${{ inputs.squares_steps || '12000' }}
       LOCATOR: ${{ inputs.locator_steps || '6000' }}
       ORIENT: ${{ inputs.orient_steps || '1500' }}
@@ -49,16 +51,41 @@ jobs:
           done
           python -m chessvision.export --runs /tmp/smoke --out /tmp/smoke-models
           python -m chessvision.evaluate --models /tmp/smoke-models --n 3 --min-square-acc 0 --min-board-exact 0
+      - name: Download release checkpoints
+        run: |
+          mkdir -p runs
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release download "$RELEASE_TAG" --pattern "*.pt" --dir runs --clobber || true
+            ls -lh runs/ || true
+          else
+            echo "No existing $RELEASE_TAG release yet; starting fresh."
+          fi
       - name: Train square classifier
-        run: python -m chessvision.train --task squares --steps "$SQUARES" --max-minutes 150 --holdout "$HOLDOUT"
+        run: python -m chessvision.train --task squares --steps "$SQUARES" --max-minutes 150 --holdout "$HOLDOUT" --resume
       - name: Train board locator
-        run: python -m chessvision.train --task locator --steps "$LOCATOR" --max-minutes 120 --holdout "$HOLDOUT"
+        run: python -m chessvision.train --task locator --steps "$LOCATOR" --max-minutes 120 --holdout "$HOLDOUT" --resume
       - name: Train orientation reader
-        run: python -m chessvision.train --task orient --steps "$ORIENT" --max-minutes 15 --holdout "$HOLDOUT"
+        run: python -m chessvision.train --task orient --steps "$ORIENT" --max-minutes 15 --holdout "$HOLDOUT" --resume
       - name: Export ONNX + INT8
         run: python -m chessvision.export --holdout "$HOLDOUT"
       - name: Evaluate
         run: python -m chessvision.evaluate --holdout "$HOLDOUT"
+      - name: Publish checkpoints and models to release
+        if: always()
+        run: |
+          FILES=()
+          for f in runs/*.pt models/*.onnx models/report.json; do
+            [ -f "$f" ] && FILES+=("$f")
+          done
+          if [ "${#FILES[@]}" -eq 0 ]; then
+            echo "No checkpoints or models to publish."
+            exit 0
+          fi
+          gh release view "$RELEASE_TAG" >/dev/null 2>&1 || \
+            gh release create "$RELEASE_TAG" --title "Chess AI checkpoints & models ($RELEASE_TAG)" \
+              --notes "Latest synced checkpoints and exported ONNX/INT8 models (shared by GitHub Actions and Kaggle GPU)."
+          gh release upload "$RELEASE_TAG" "${FILES[@]}" --clobber
+          echo "Published ${#FILES[@]} file(s) to $RELEASE_TAG."
       - uses: actions/upload-artifact@v7
         if: always()
         with:
